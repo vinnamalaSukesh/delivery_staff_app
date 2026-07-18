@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { useFocusEffect, useRouter } from 'expo-router'
+import { SymbolView } from 'expo-symbols'
 import { useManagerStore } from '../store/staff'
 import { useStaffSessionStore } from '../store/staffSession'
 import api from '@/lib/api'
@@ -20,11 +21,54 @@ type RestaurantOrder = {
   items: OrderItem[]
   total_price: number
   otp?: string | null
+  // Only set for take-away orders; used to tell them apart from delivery
+  // orders, which the restaurant can't mark "delivered" for directly.
+  pickup_time?: string | null
   delivery_address?: {
     full_address: string
     landmark?: string | null
     city: string
   } | null
+}
+
+type TableReservation = {
+  _id?: string
+  id?: string
+  status: string
+  reservation_time: string
+  number_of_people: number
+  special_requests?: string | null
+  booking_charges: number
+}
+
+type Tab = 'food' | 'table'
+
+// The next status(es) a restaurant can move a sub-order to from its current
+// status, mirrored from the transitions the server enforces.
+const NEXT_ACTIONS: Record<string, { label: string; status: string; style: string; destructive?: boolean }[]> = {
+  pending: [
+    { label: 'Accept', status: 'accepted', style: 'bg-blue-600 active:bg-blue-700' },
+    { label: 'Reject', status: 'rejected', style: 'bg-red-600 active:bg-red-700', destructive: true },
+  ],
+  accepted: [
+    { label: 'Start Preparing', status: 'preparing', style: 'bg-indigo-600 active:bg-indigo-700' },
+    { label: 'Cancel', status: 'cancelled', style: 'bg-red-600 active:bg-red-700', destructive: true },
+  ],
+  preparing: [
+    { label: 'Mark Ready', status: 'ready_for_pickup', style: 'bg-purple-600 active:bg-purple-700' },
+    { label: 'Cancel', status: 'cancelled', style: 'bg-red-600 active:bg-red-700', destructive: true },
+  ],
+}
+
+// Mirrors TABLE_RESERVATION_TRANSITIONS enforced by the server.
+const RESERVATION_NEXT_ACTIONS: Record<string, { label: string; status: string; style: string; destructive?: boolean }[]> = {
+  pending: [
+    { label: 'Accept', status: 'accepted', style: 'bg-blue-600 active:bg-blue-700' },
+    { label: 'Reject', status: 'rejected', style: 'bg-red-600 active:bg-red-700', destructive: true },
+  ],
+  accepted: [
+    { label: 'Cancel', status: 'cancelled', style: 'bg-red-600 active:bg-red-700', destructive: true },
+  ],
 }
 
 // Colour each status so staff can triage the list at a glance without reading text.
@@ -52,8 +96,26 @@ function StatusBadge({ status }: { status: string }) {
   )
 }
 
-function OrderCard({ order }: { order: RestaurantOrder }) {
+function OrderCard({
+  order,
+  updating,
+  onUpdateStatus,
+}: {
+  order: RestaurantOrder
+  updating: boolean
+  onUpdateStatus: (orderId: string, status: string) => void
+}) {
   const orderId = order._id ?? order.id ?? ''
+  const isTakeAway = Boolean(order.pickup_time)
+
+  let actions = NEXT_ACTIONS[order.status] ?? []
+  // Only the restaurant marks a take-away order delivered on pickup; a
+  // delivery order's ready_for_pickup -> ... progression belongs to the
+  // delivery-partner flow, so no action is offered here.
+  if (order.status === 'ready_for_pickup' && isTakeAway) {
+    actions = [{ label: 'Mark Picked Up', status: 'delivered', style: 'bg-green-600 active:bg-green-700' }]
+  }
+
   return (
     <View className='gap-3 rounded-2xl bg-white p-4 shadow-sm border border-gray-100'>
       <View className='flex-row items-start justify-between'>
@@ -91,6 +153,83 @@ function OrderCard({ order }: { order: RestaurantOrder }) {
         )}
         <Text className='font-semibold text-gray-900'>₹{order.total_price}</Text>
       </View>
+
+      {order.status === 'ready_for_pickup' && !isTakeAway && (
+        <Text className='text-xs text-gray-400'>Waiting for delivery partner pickup</Text>
+      )}
+
+      {actions.length > 0 && (
+        <View className='flex-row gap-2 pt-1'>
+          {actions.map((action) => (
+            <Pressable
+              key={action.status}
+              disabled={updating}
+              onPress={() => onUpdateStatus(orderId, action.status)}
+              className={`flex-1 items-center rounded-xl px-4 py-2.5 ${action.style} ${updating ? 'opacity-50' : ''}`}
+            >
+              <Text className='font-semibold text-white'>{action.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+    </View>
+  )
+}
+
+function ReservationCard({
+  reservation,
+  updating,
+  onUpdateStatus,
+}: {
+  reservation: TableReservation
+  updating: boolean
+  onUpdateStatus: (reservationId: string, status: string) => void
+}) {
+  const reservationId = reservation._id ?? reservation.id ?? ''
+  const reservationDate = new Date(reservation.reservation_time)
+  const dateLabel = Number.isNaN(reservationDate.getTime())
+    ? reservation.reservation_time
+    : reservationDate.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+  const actions = RESERVATION_NEXT_ACTIONS[reservation.status] ?? []
+
+  return (
+    <View className='gap-3 rounded-2xl bg-white p-4 shadow-sm border border-gray-100'>
+      <View className='flex-row items-start justify-between'>
+        <View>
+          <Text className='text-xs font-semibold uppercase tracking-wide text-gray-400'>Reservation</Text>
+          <Text className='font-medium text-gray-900'>#{reservationId.slice(-6).toUpperCase()}</Text>
+        </View>
+        <StatusBadge status={reservation.status} />
+      </View>
+
+      <View className='gap-1'>
+        <Text className='text-sm text-gray-700'>{dateLabel}</Text>
+        <Text className='text-sm text-gray-500'>
+          {reservation.number_of_people} {reservation.number_of_people === 1 ? 'guest' : 'guests'}
+        </Text>
+        {reservation.special_requests ? (
+          <Text className='text-xs text-gray-400' numberOfLines={2}>{reservation.special_requests}</Text>
+        ) : null}
+      </View>
+
+      <View className='flex-row items-center justify-end border-t border-gray-100 pt-3'>
+        <Text className='font-semibold text-gray-900'>₹{reservation.booking_charges}</Text>
+      </View>
+
+      {actions.length > 0 && (
+        <View className='flex-row gap-2 pt-1'>
+          {actions.map((action) => (
+            <Pressable
+              key={action.status}
+              disabled={updating}
+              onPress={() => onUpdateStatus(reservationId, action.status)}
+              className={`flex-1 items-center rounded-xl px-4 py-2.5 ${action.style} ${updating ? 'opacity-50' : ''}`}
+            >
+              <Text className='font-semibold text-white'>{action.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
     </View>
   )
 }
@@ -100,10 +239,14 @@ export default function Orders() {
   const { manager } = useManagerStore()
   const { staffSession, clearStaffSession } = useStaffSessionStore()
 
+  const [tab, setTab] = useState<Tab>('food')
   const [orders, setOrders] = useState<RestaurantOrder[]>([])
+  const [reservations, setReservations] = useState<TableReservation[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null)
+  const [updatingReservationId, setUpdatingReservationId] = useState<string | null>(null)
 
   const storeId = manager?.store?.id
   const token = staffSession?.access_token
@@ -115,6 +258,7 @@ export default function Orders() {
       const res = await api(`/orders/restaurant/${storeId}`, 'GET', undefined, token)
       // console.log(res)
       setOrders(res.orders ?? [])
+      setReservations(res.reservations ?? [])
     } catch (e: any) {
       if (e.status === 401) {
         clearStaffSession()
@@ -127,6 +271,88 @@ export default function Orders() {
       setRefreshing(false)
     }
   }, [storeId, token, clearStaffSession, router])
+
+  const updateOrderStatus = useCallback(
+    async (orderId: string, status: string) => {
+      if (!token || !orderId) return
+      setUpdatingOrderId(orderId)
+      try {
+        await api(`/orders/restaurant-order/${orderId}/status`, 'PUT', { status }, token)
+        await fetchOrders()
+      } catch (e: any) {
+        if (e.status === 401) {
+          clearStaffSession()
+          router.replace('/')
+          return
+        }
+        Alert.alert('Could not update order', e.message)
+      } finally {
+        setUpdatingOrderId(null)
+      }
+    },
+    [token, fetchOrders, clearStaffSession, router]
+  )
+
+  const confirmUpdateOrderStatus = useCallback(
+    (orderId: string, status: string) => {
+      if (status === 'rejected' || status === 'cancelled') {
+        Alert.alert(
+          formatStatus(status) === 'Rejected' ? 'Reject order?' : 'Cancel order?',
+          'This cannot be undone.',
+          [
+            { text: 'Back', style: 'cancel' },
+            { text: formatStatus(status), style: 'destructive', onPress: () => updateOrderStatus(orderId, status) },
+          ]
+        )
+        return
+      }
+      updateOrderStatus(orderId, status)
+    },
+    [updateOrderStatus]
+  )
+
+  const updateReservationStatus = useCallback(
+    async (reservationId: string, status: string) => {
+      if (!token || !reservationId) return
+      setUpdatingReservationId(reservationId)
+      try {
+        await api(`/food/table-booking/${reservationId}/update-status`, 'PUT', { status }, token)
+        await fetchOrders()
+      } catch (e: any) {
+        if (e.status === 401) {
+          clearStaffSession()
+          router.replace('/')
+          return
+        }
+        Alert.alert('Could not update reservation', e.message)
+      } finally {
+        setUpdatingReservationId(null)
+      }
+    },
+    [token, fetchOrders, clearStaffSession, router]
+  )
+
+  const confirmUpdateReservationStatus = useCallback(
+    (reservationId: string, status: string) => {
+      if (status === 'rejected' || status === 'cancelled') {
+        Alert.alert(
+          formatStatus(status) === 'Rejected' ? 'Reject reservation?' : 'Cancel reservation?',
+          'This cannot be undone.',
+          [
+            { text: 'Back', style: 'cancel' },
+            {
+              text: formatStatus(status),
+              style: 'destructive',
+              onPress: () => updateReservationStatus(reservationId, status),
+            },
+          ]
+        )
+        return
+      }
+      updateReservationStatus(reservationId, status)
+    },
+    [updateReservationStatus]
+  )
 
   // Guard the route: without a staff session (e.g. after a restart, which does not
   // persist it) there is nothing to show, so send them back to the login flow.
@@ -163,8 +389,40 @@ export default function Orders() {
             </Text>
           )}
         </View>
-        <Pressable onPress={signOut} className='p-2'>
-          <Text className='text-sm font-medium text-blue-600'>Sign out</Text>
+        <View className='flex-row items-center gap-1'>
+          <Pressable onPress={onRefresh} disabled={refreshing} className='p-2'>
+            {refreshing ? (
+              <ActivityIndicator size='small' className='text-blue-500' />
+            ) : (
+              <SymbolView
+                name={{ ios: 'arrow.clockwise', android: 'refresh', web: 'refresh' }}
+                size={20}
+                tintColor='#2563eb'
+              />
+            )}
+          </Pressable>
+          <Pressable onPress={signOut} className='p-2'>
+            <SymbolView
+              name={{ ios: 'rectangle.portrait.and.arrow.right', android: 'logout', web: 'logout' }}
+              size={20}
+              tintColor='#2563eb'
+            />
+          </Pressable>
+        </View>
+      </View>
+
+      <View className='flex-row gap-2 px-6 pb-4'>
+        <Pressable
+          onPress={() => setTab('food')}
+          className={`flex-1 items-center rounded-xl py-2.5 ${tab === 'food' ? 'bg-gray-900' : 'bg-gray-100'}`}
+        >
+          <Text className={`font-semibold ${tab === 'food' ? 'text-white' : 'text-gray-500'}`}>Food</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => setTab('table')}
+          className={`flex-1 items-center rounded-xl py-2.5 ${tab === 'table' ? 'bg-gray-900' : 'bg-gray-100'}`}
+        >
+          <Text className={`font-semibold ${tab === 'table' ? 'text-white' : 'text-gray-500'}`}>Table Booking</Text>
         </Pressable>
       </View>
 
@@ -179,16 +437,47 @@ export default function Orders() {
             <Text className='font-semibold text-white'>Retry</Text>
           </Pressable>
         </View>
-      ) : (
+      ) : tab === 'food' ? (
         <FlatList
           data={orders}
           keyExtractor={(item, i) => item._id ?? item.id ?? String(i)}
-          renderItem={({ item }) => <OrderCard order={item} />}
+          renderItem={({ item }) => {
+            const itemId = item._id ?? item.id ?? ''
+            return (
+              <OrderCard
+                order={item}
+                updating={updatingOrderId === itemId}
+                onUpdateStatus={confirmUpdateOrderStatus}
+              />
+            )
+          }}
           contentContainerClassName='gap-3 px-6 pb-6'
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
           ListEmptyComponent={
             <View className='items-center justify-center py-24'>
               <Text className='text-sm text-gray-400'>No active orders</Text>
+            </View>
+          }
+        />
+      ) : (
+        <FlatList
+          data={reservations}
+          keyExtractor={(item, i) => item._id ?? item.id ?? String(i)}
+          renderItem={({ item }) => {
+            const itemId = item._id ?? item.id ?? ''
+            return (
+              <ReservationCard
+                reservation={item}
+                updating={updatingReservationId === itemId}
+                onUpdateStatus={confirmUpdateReservationStatus}
+              />
+            )
+          }}
+          contentContainerClassName='gap-3 px-6 pb-6'
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          ListEmptyComponent={
+            <View className='items-center justify-center py-24'>
+              <Text className='text-sm text-gray-400'>No table reservations</Text>
             </View>
           }
         />
