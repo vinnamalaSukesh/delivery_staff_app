@@ -1,0 +1,198 @@
+import { useCallback, useEffect, useState } from 'react'
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, Text, View } from 'react-native'
+import { SafeAreaView } from 'react-native-safe-area-context'
+import { useFocusEffect, useRouter } from 'expo-router'
+import { useManagerStore } from '../store/staff'
+import { useStaffSessionStore } from '../store/staffSession'
+import api from '@/lib/api'
+
+type OrderItem = {
+  name: string
+  variant?: string | null
+  price: number
+  quantity: number
+}
+
+type RestaurantOrder = {
+  _id?: string
+  id?: string
+  status: string
+  items: OrderItem[]
+  total_price: number
+  otp?: string | null
+  delivery_address?: {
+    full_address: string
+    landmark?: string | null
+    city: string
+  } | null
+}
+
+// Colour each status so staff can triage the list at a glance without reading text.
+const STATUS_STYLES: Record<string, string> = {
+  pending: 'bg-amber-100 text-amber-700',
+  accepted: 'bg-blue-100 text-blue-700',
+  preparing: 'bg-indigo-100 text-indigo-700',
+  ready_for_pickup: 'bg-purple-100 text-purple-700',
+  driver_assigned: 'bg-cyan-100 text-cyan-700',
+  out_for_delivery: 'bg-teal-100 text-teal-700',
+  delivered: 'bg-green-100 text-green-700',
+  cancelled: 'bg-red-100 text-red-700',
+  rejected: 'bg-red-100 text-red-700',
+}
+
+const formatStatus = (status: string) =>
+  status.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+
+function StatusBadge({ status }: { status: string }) {
+  const style = STATUS_STYLES[status] ?? 'bg-gray-100 text-gray-700'
+  return (
+    <View className={`rounded-full px-3 py-1 ${style}`}>
+      <Text className={`text-xs font-semibold ${style}`}>{formatStatus(status)}</Text>
+    </View>
+  )
+}
+
+function OrderCard({ order }: { order: RestaurantOrder }) {
+  const orderId = order._id ?? order.id ?? ''
+  return (
+    <View className='gap-3 rounded-2xl bg-white p-4 shadow-sm border border-gray-100'>
+      <View className='flex-row items-start justify-between'>
+        <View>
+          <Text className='text-xs font-semibold uppercase tracking-wide text-gray-400'>Order</Text>
+          <Text className='font-medium text-gray-900'>#{orderId.slice(-6).toUpperCase()}</Text>
+        </View>
+        <StatusBadge status={order.status} />
+      </View>
+
+      <View className='gap-1'>
+        {order.items.map((item, i) => (
+          <View key={i} className='flex-row items-center justify-between'>
+            <Text className='flex-1 text-sm text-gray-700' numberOfLines={1}>
+              {item.quantity}× {item.name}
+              {item.variant ? ` (${item.variant})` : ''}
+            </Text>
+            <Text className='text-sm text-gray-500'>₹{item.price * item.quantity}</Text>
+          </View>
+        ))}
+      </View>
+
+      {order.delivery_address && (
+        <Text className='text-xs text-gray-400' numberOfLines={2}>
+          {order.delivery_address.full_address}
+          {order.delivery_address.landmark ? `, ${order.delivery_address.landmark}` : ''}
+        </Text>
+      )}
+
+      <View className='flex-row items-center justify-between border-t border-gray-100 pt-3'>
+        {order.otp ? (
+          <Text className='text-xs text-gray-500'>OTP <Text className='font-semibold text-gray-900'>{order.otp}</Text></Text>
+        ) : (
+          <View />
+        )}
+        <Text className='font-semibold text-gray-900'>₹{order.total_price}</Text>
+      </View>
+    </View>
+  )
+}
+
+export default function Orders() {
+  const router = useRouter()
+  const { manager } = useManagerStore()
+  const { staffSession, clearStaffSession } = useStaffSessionStore()
+
+  const [orders, setOrders] = useState<RestaurantOrder[]>([])
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState('')
+
+  const storeId = manager?.store?.id
+  const token = staffSession?.access_token
+
+  const fetchOrders = useCallback(async () => {
+    if (!storeId || !token) return
+    setError('')
+    try {
+      const res = await api(`/orders/restaurant/${storeId}`, 'GET', undefined, token)
+      // console.log(res)
+      setOrders(res.orders ?? [])
+    } catch (e: any) {
+      if (e.status === 401) {
+        clearStaffSession()
+        router.replace('/')
+        return
+      }
+      setError(e.message)
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [storeId, token, clearStaffSession, router])
+
+  // Guard the route: without a staff session (e.g. after a restart, which does not
+  // persist it) there is nothing to show, so send them back to the login flow.
+  useFocusEffect(
+    useCallback(() => {
+      if (!staffSession) router.replace('/')
+    }, [staffSession, router])
+  )
+
+  useEffect(() => {
+    fetchOrders()
+  }, [fetchOrders])
+
+  const onRefresh = () => {
+    setRefreshing(true)
+    fetchOrders()
+  }
+
+  const signOut = () => {
+    clearStaffSession()
+    router.replace('/')
+  }
+
+  return (
+    <SafeAreaView className='flex-1 bg-gray-50'>
+      <View className='flex-row items-center justify-between px-6 py-4'>
+        <View>
+          <Text className='text-2xl font-semibold text-gray-900'>Orders</Text>
+          {(manager?.store?.name || staffSession?.name) && (
+            <Text className='text-sm text-gray-500'>
+              {manager?.store?.name}
+              {manager?.store?.name && staffSession?.name ? ' · ' : ''}
+              {staffSession?.name}
+            </Text>
+          )}
+        </View>
+        <Pressable onPress={signOut} className='p-2'>
+          <Text className='text-sm font-medium text-blue-600'>Sign out</Text>
+        </Pressable>
+      </View>
+
+      {loading ? (
+        <View className='flex-1 items-center justify-center'>
+          <ActivityIndicator size='large' className='text-blue-500' />
+        </View>
+      ) : error !== '' ? (
+        <View className='flex-1 items-center justify-center gap-3 px-6'>
+          <Text className='text-center text-sm text-red-500'>{error}</Text>
+          <Pressable onPress={fetchOrders} className='rounded-xl bg-blue-600 px-5 py-2.5 active:bg-blue-700'>
+            <Text className='font-semibold text-white'>Retry</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <FlatList
+          data={orders}
+          keyExtractor={(item, i) => item._id ?? item.id ?? String(i)}
+          renderItem={({ item }) => <OrderCard order={item} />}
+          contentContainerClassName='gap-3 px-6 pb-6'
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          ListEmptyComponent={
+            <View className='items-center justify-center py-24'>
+              <Text className='text-sm text-gray-400'>No active orders</Text>
+            </View>
+          }
+        />
+      )}
+    </SafeAreaView>
+  )
+}
