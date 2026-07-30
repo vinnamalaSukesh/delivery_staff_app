@@ -4,7 +4,8 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { SymbolView } from 'expo-symbols'
 import { useManagerStore } from '../store/staff'
-import { useStaffSessionStore } from '../store/staffSession'
+import { useStaffSessionStore, StaffSession } from '../store/staffSession'
+import StaffAuthModal from '../components/StaffAuthModal'
 import api from '@/lib/api'
 
 type OrderItem = {
@@ -234,10 +235,16 @@ function ReservationCard({
   )
 }
 
+// An update the user tapped before a staff identity was verified; replayed
+// automatically once the StaffAuthModal resolves with a fresh staffSession.
+type PendingAction =
+  | { kind: 'order'; id: string; status: string }
+  | { kind: 'reservation'; id: string; status: string }
+
 export default function Orders() {
   const router = useRouter()
-  const { manager } = useManagerStore()
-  const { staffSession, clearStaffSession } = useStaffSessionStore()
+  const { manager, clearManager } = useManagerStore()
+  const { staffSession, setStaffSession, clearStaffSession } = useStaffSessionStore()
 
   const [tab, setTab] = useState<Tab>('food')
   const [orders, setOrders] = useState<RestaurantOrder[]>([])
@@ -247,20 +254,23 @@ export default function Orders() {
   const [error, setError] = useState('')
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null)
   const [updatingReservationId, setUpdatingReservationId] = useState<string | null>(null)
+  const [staffModalVisible, setStaffModalVisible] = useState(false)
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
 
   const storeId = manager?.store?.id
-  const token = staffSession?.access_token
 
+  // Viewing the board only needs the manager to be signed in; a staff PIN is
+  // only required to actually change an order/reservation's status.
   const fetchOrders = useCallback(async () => {
-    if (!storeId || !token) return
+    if (!storeId || !manager?.access_token) return
     setError('')
     try {
-      const res = await api(`/orders/restaurant/${storeId}`, 'GET', undefined, token)
-      // console.log(res)
+      const res = await api(`/orders/restaurant/${storeId}`, 'GET', undefined, manager.access_token)
       setOrders(res.orders ?? [])
       setReservations(res.reservations ?? [])
     } catch (e: any) {
       if (e.status === 401) {
+        clearManager()
         clearStaffSession()
         router.replace('/')
         return
@@ -270,96 +280,123 @@ export default function Orders() {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [storeId, token, clearStaffSession, router])
+  }, [storeId, manager?.access_token, clearManager, clearStaffSession, router])
 
-  const updateOrderStatus = useCallback(
-    async (orderId: string, status: string) => {
-      if (!token || !orderId) return
-      setUpdatingOrderId(orderId)
-      try {
-        await api(`/orders/restaurant-order/${orderId}/status`, 'PUT', { status }, token)
-        await fetchOrders()
-      } catch (e: any) {
-        if (e.status === 401) {
-          clearStaffSession()
-          router.replace('/')
-          return
+  const runPendingAction = useCallback(
+    async (action: PendingAction, token: string) => {
+      if (action.kind === 'order') {
+        setUpdatingOrderId(action.id)
+        try {
+          await api(`/orders/restaurant-order/${action.id}/status`, 'PUT', { status: action.status }, token)
+          await fetchOrders()
+        } catch (e: any) {
+          if (e.status === 401) {
+            clearStaffSession()
+            setPendingAction(action)
+            setStaffModalVisible(true)
+            return
+          }
+          Alert.alert('Could not update order', e.message)
+        } finally {
+          setUpdatingOrderId(null)
         }
-        Alert.alert('Could not update order', e.message)
-      } finally {
-        setUpdatingOrderId(null)
+      } else {
+        setUpdatingReservationId(action.id)
+        try {
+          await api(`/food/table-booking/${action.id}/update-status`, 'PUT', { status: action.status }, token)
+          await fetchOrders()
+        } catch (e: any) {
+          if (e.status === 401) {
+            clearStaffSession()
+            setPendingAction(action)
+            setStaffModalVisible(true)
+            return
+          }
+          Alert.alert('Could not update reservation', e.message)
+        } finally {
+          setUpdatingReservationId(null)
+        }
       }
     },
-    [token, fetchOrders, clearStaffSession, router]
+    [fetchOrders, clearStaffSession]
   )
+
+  // Entry point for every status change: verify (or reuse) a staff identity
+  // before it ever reaches the API.
+  const requestAction = useCallback(
+    (action: PendingAction) => {
+      if (!staffSession) {
+        setPendingAction(action)
+        setStaffModalVisible(true)
+        return
+      }
+      runPendingAction(action, staffSession.access_token)
+    },
+    [staffSession, runPendingAction]
+  )
+
+  const handleStaffVerified = useCallback(
+    (session: StaffSession) => {
+      setStaffSession(session)
+      setStaffModalVisible(false)
+      if (pendingAction) {
+        const action = pendingAction
+        setPendingAction(null)
+        runPendingAction(action, session.access_token)
+      }
+    },
+    [pendingAction, runPendingAction, setStaffSession]
+  )
+
+  const closeStaffModal = useCallback(() => {
+    setStaffModalVisible(false)
+    setPendingAction(null)
+  }, [])
 
   const confirmUpdateOrderStatus = useCallback(
     (orderId: string, status: string) => {
+      const action: PendingAction = { kind: 'order', id: orderId, status }
       if (status === 'rejected' || status === 'cancelled') {
         Alert.alert(
           formatStatus(status) === 'Rejected' ? 'Reject order?' : 'Cancel order?',
           'This cannot be undone.',
           [
             { text: 'Back', style: 'cancel' },
-            { text: formatStatus(status), style: 'destructive', onPress: () => updateOrderStatus(orderId, status) },
+            { text: formatStatus(status), style: 'destructive', onPress: () => requestAction(action) },
           ]
         )
         return
       }
-      updateOrderStatus(orderId, status)
+      requestAction(action)
     },
-    [updateOrderStatus]
-  )
-
-  const updateReservationStatus = useCallback(
-    async (reservationId: string, status: string) => {
-      if (!token || !reservationId) return
-      setUpdatingReservationId(reservationId)
-      try {
-        await api(`/food/table-booking/${reservationId}/update-status`, 'PUT', { status }, token)
-        await fetchOrders()
-      } catch (e: any) {
-        if (e.status === 401) {
-          clearStaffSession()
-          router.replace('/')
-          return
-        }
-        Alert.alert('Could not update reservation', e.message)
-      } finally {
-        setUpdatingReservationId(null)
-      }
-    },
-    [token, fetchOrders, clearStaffSession, router]
+    [requestAction]
   )
 
   const confirmUpdateReservationStatus = useCallback(
     (reservationId: string, status: string) => {
+      const action: PendingAction = { kind: 'reservation', id: reservationId, status }
       if (status === 'rejected' || status === 'cancelled') {
         Alert.alert(
           formatStatus(status) === 'Rejected' ? 'Reject reservation?' : 'Cancel reservation?',
           'This cannot be undone.',
           [
             { text: 'Back', style: 'cancel' },
-            {
-              text: formatStatus(status),
-              style: 'destructive',
-              onPress: () => updateReservationStatus(reservationId, status),
-            },
+            { text: formatStatus(status), style: 'destructive', onPress: () => requestAction(action) },
           ]
         )
         return
       }
-      updateReservationStatus(reservationId, status)
+      requestAction(action)
     },
-    [updateReservationStatus]
+    [requestAction]
   )
 
-  // Guard the route: without a staff session (e.g. after a restart, which does not
-  // persist it) there is nothing to show, so send them back to the login flow.
+  // Guard the route: without a manager session there is nothing to show, so
+  // send them back to the login flow.
   useFocusEffect(
     useCallback(() => {
-      if (!staffSession) router.replace('/')
-    }, [staffSession, router])
+      if (!manager) router.replace('/')
+    }, [manager, router])
   )
 
   useEffect(() => {
@@ -373,6 +410,7 @@ export default function Orders() {
 
   const signOut = () => {
     clearStaffSession()
+    clearManager()
     router.replace('/')
   }
 
@@ -482,6 +520,12 @@ export default function Orders() {
           }
         />
       )}
+
+      <StaffAuthModal
+        visible={staffModalVisible}
+        onClose={closeStaffModal}
+        onVerified={handleStaffVerified}
+      />
     </SafeAreaView>
   )
 }

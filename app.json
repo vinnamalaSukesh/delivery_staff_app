@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "user_app",
-    "slug": "user_app",
+    "name": "staff_app",
+    "slug": "staff_app",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/satva-logo.png",
