@@ -15,12 +15,14 @@ type OrderItem = {
   quantity: number
 }
 
-type RestaurantOrder = {
+type Order = {
   _id?: string
   id?: string
   status: string
   items: OrderItem[]
-  total_price: number
+  // Food total. total_price also includes tax / delivery / platform fees,
+  // which aren't the restaurant's money, so the card shows items_price.
+  items_price: number
   otp?: string | null
   // Only set for take-away orders; used to tell them apart from delivery
   // orders, which the restaurant can't mark "delivered" for directly.
@@ -44,7 +46,7 @@ type TableReservation = {
 
 type Tab = 'food' | 'table'
 
-// The next status(es) a restaurant can move a sub-order to from its current
+// The next status(es) a restaurant can move an order to from its current
 // status, mirrored from the transitions the server enforces.
 const NEXT_ACTIONS: Record<string, { label: string; status: string; style: string; destructive?: boolean }[]> = {
   pending: [
@@ -102,7 +104,7 @@ function OrderCard({
   updating,
   onUpdateStatus,
 }: {
-  order: RestaurantOrder
+  order: Order
   updating: boolean
   onUpdateStatus: (orderId: string, status: string) => void
 }) {
@@ -152,7 +154,7 @@ function OrderCard({
         ) : (
           <View />
         )}
-        <Text className='font-semibold text-gray-900'>₹{order.total_price}</Text>
+        <Text className='font-semibold text-gray-900'>₹{order.items_price}</Text>
       </View>
 
       {order.status === 'ready_for_pickup' && !isTakeAway && (
@@ -247,7 +249,7 @@ export default function Orders() {
   const { staffSession, setStaffSession, clearStaffSession } = useStaffSessionStore()
 
   const [tab, setTab] = useState<Tab>('food')
-  const [orders, setOrders] = useState<RestaurantOrder[]>([])
+  const [orders, setOrders] = useState<Order[]>([])
   const [reservations, setReservations] = useState<TableReservation[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -287,7 +289,7 @@ export default function Orders() {
       if (action.kind === 'order') {
         setUpdatingOrderId(action.id)
         try {
-          await api(`/orders/restaurant-order/${action.id}/status`, 'PUT', { status: action.status }, token)
+          await api(`/orders/${action.id}/status`, 'PUT', { status: action.status }, token)
           await fetchOrders()
         } catch (e: any) {
           if (e.status === 401) {
