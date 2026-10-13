@@ -1,5 +1,5 @@
 // const BASE_URL = "https://food-delivery-backend-m27l.onrender.com"
-const BASE_URL = 'http://localhost:8000'
+const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://129.225.82.64'
 
 const getLanguage = () => Intl.DateTimeFormat().resolvedOptions().locale || "en"
 

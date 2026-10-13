@@ -11,6 +11,7 @@
       "icon": "./assets/satva-logo.png"
     },
     "android": {
+      "package": "com.sukesh.staffapp",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/satva-logo.png",
@@ -33,11 +34,26 @@
           "imageWidth": 76
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": false
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "e70baa9f-e454-436f-b346-79804c4e7a0b"
+      }
+    },
+    "owner": "sukeshv19"
   }
 }
