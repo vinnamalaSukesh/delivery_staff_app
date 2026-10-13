@@ -1,9 +1,12 @@
 // const BASE_URL = "https://food-delivery-backend-m27l.onrender.com"
 const BASE_URL = 'http://localhost:8000'
 
+const getLanguage = () => Intl.DateTimeFormat().resolvedOptions().locale || "en"
+
 const api = async (url, method = "GET", payload, token) => {
   const headers = {
     "Content-Type": "application/json",
+    "Accept-Language": getLanguage(),
   }
   if (token) {
     headers["Authorization"] = `Bearer ${token}`
