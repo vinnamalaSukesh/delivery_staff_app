@@ -1,5 +1,5 @@
-// const BASE_URL = "https://food-delivery-backend-m27l.onrender.com"
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'https://api.deliverytemplate.shop'
+// const BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000').replace(/\/+$/, '')
 
 const getLanguage = () => Intl.DateTimeFormat().resolvedOptions().locale || "en"
 
