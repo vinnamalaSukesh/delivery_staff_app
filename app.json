@@ -8,7 +8,8 @@
     "scheme": "userapp",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/satva-logo.png"
+      "icon": "./assets/satva-logo.png",
+      "bundleIdentifier": "com.sukesh.staffapp"
     },
     "android": {
       "package": "com.sukesh.staffapp",
@@ -29,9 +30,12 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
-          "image": "./assets/satva-logo.png",
-          "imageWidth": 76
+          "backgroundColor": "#0D0D10",
+          "image": "./assets/bg.jpeg",
+          "resizeMode": "cover",
+          "ios": {
+            "enableFullScreenImage_legacy": true
+          }
         }
       ],
       "expo-secure-store",
